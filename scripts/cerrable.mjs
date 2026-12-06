@@ -115,7 +115,7 @@ const EXIT0 = process.argv.includes('--exit0');
 const REPOS = ['foveal-vision', 'foveal-vision-data', 'telegram-coordinator',
                'digital-ocean-dropplet-auto-launching', 'image-text-sample-generator',
                'estudios-redes-neuronales', 'experimentos-cnn',
-               'claude-code-webapp-mobile'];
+               'claude-code-webapp-mobile', 'nivelador-volumen-android'];
 // Lo que, si está vivo, significa que hay trabajo en curso que se perdería.
 //
 // ⚠ Los `fv-*` entraron el 2026-08-30, y faltaban desde el principio. Un
