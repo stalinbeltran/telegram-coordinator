@@ -18,7 +18,11 @@ const CASA = process.env.COORD_HOME
 // Formas de secreto conocidas. Se usan para redactar Y como REJILLA FINAL: si
 // después de redactar sigue casando alguna, la conversación no se guarda.
 export const PATRONES = [
-  [/\b\d{8,10}:[A-Za-z0-9_-]{35}\b/g, 'TOKEN-TELEGRAM'],
+  // ⚠ `(?<=bot)` desde el 2026-12-13: en la URL de la Bot API el token va PEGADO a `bot`
+  // (`api.telegram.org/bot<TOKEN>/getMe`), y ahí `\b` no casa entre la `t` y el dígito. Lo
+  // destapó el test de pulso.mjs con un `curl` en un transcript: hasta entonces un token en
+  // esa forma pasaba la redacción Y la rejilla.
+  [/(?:(?<=bot)|\b)\d{8,10}:[A-Za-z0-9_-]{35}\b/g, 'TOKEN-TELEGRAM'],
   [/sk-ant-[A-Za-z0-9_-]{20,}/g, 'CLAVE-ANTHROPIC'],
   [/gh[pousr]_[A-Za-z0-9]{30,}/g, 'TOKEN-GITHUB'],
   [/dop_v1_[a-f0-9]{64}/g, 'TOKEN-DIGITALOCEAN'],

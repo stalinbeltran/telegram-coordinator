@@ -67,3 +67,10 @@ test('un valor conocido se redacta por VALOR, con el nombre de su variable', () 
   assert.match(texto, /«REDACTADO:MI_TOKEN»/);
   assert.equal(n, 1);
 });
+
+test('un token de Telegram PEGADO a `bot` (la URL de la Bot API) también se redacta', () => {
+  const tg = `123456789:${'E'.repeat(35)}`;
+  const { texto } = redactar(`curl https://api.telegram.org/bot${tg}/getMe`, []);
+  assert.doesNotMatch(texto, /123456789:EEEE/, 'la forma bot<TOKEN> pasaba la redacción hasta el 2026-12-13');
+  assert.deepEqual(loQueSigueSiendoSecreto(`bot${tg}`), ['TOKEN-TELEGRAM (1)'], 'y la rejilla la ve');
+});
