@@ -1,0 +1,10 @@
+{
+  "name": "pulso",
+  "descripcion": "¿Sigue vivo claude? Dice, SIN tocarlo, si el bot está vivo, qué turno está en curso y desde cuándo, si claude gasta CPU, qué procesos corre (un build, un test) y sus últimos pasos, con una lectura: trabajando, esperando (pensando o a la API) o sin señales. Ábrelo en OTRO tema, no en el que está ocupado: /use cambia la sesión del tema. Desde el mini: /use lanzar → `pulso dev`.",
+  "ejemplos": [
+    "(cualquier texto: siempre da el mismo informe)"
+  ],
+  "command": "node scripts/pulso.mjs",
+  "encargados": [],
+  "timeoutMs": 30000
+}

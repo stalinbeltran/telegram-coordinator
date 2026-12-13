@@ -1305,6 +1305,20 @@ no corre con SIGKILL; el `SessionStart` siguiente ya es en otra máquina). Si ac
   `foveal-vision-data/coordinador/<máquina>/`), que viaja **redactada y pasada por la rejilla**
   por `scripts/estado-por-tema.mjs`; el fichero local sigue sin commitearse.
 
+## 🔎 Investigar una noche sin respuesta: `data/eventos/` y `pulso` (2026-12-13)
+
+El 2026-12-09 `c` no contestó en 1 h 40 min, se destruyó el dev y no se pudo saber por qué. Desde
+el 2026-12-13, y con el diseño entero en [`docs/eventos-y-pulso.md`](docs/eventos-y-pulso.md):
+
+- **`data/eventos/<día>.jsonl`** (`scripts/eventos.mjs`): lo que HIZO el bot, comandos incluidos
+  (`/use c`), turnos con duración y por qué fallaron. Aparte del log de mensajes a propósito (R8),
+  viaja al almacén y **no se restaura**. ⚠ **El log de mensajes NO guarda comandos**: que un
+  `/use c` no salga ahí no quiere decir que no se mandara. Eso costó una conclusión falsa.
+- **`node scripts/pulso.mjs`**: ¿sigue vivo claude?, **sin tocarlo**. Desde el móvil, desde el
+  mini (`/use lanzar` → `pulso dev`) o desde otro tema (`/use pulso`): nunca en el tema ocupado.
+- **Al destruir** el lanzador sube además el journal del servicio y la conversación de claude a
+  medias, y **no destruye a la primera** un dev con un turno en curso (repetir confirma).
+
 ## 🗄 EL ALMACÉN: dónde se guarda TODO dato (desde el 2026-10-01)
 
 **Regla del dueño, y manda sobre la costumbre anterior:** *«todo dato, aun siendo temporal,
