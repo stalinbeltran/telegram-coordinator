@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // El ESTADO POR TEMA viaja al almacén y vuelve al nacer el dev.
 //
-//   node scripts/estado-por-tema.mjs --foto      [--seco] [--sin-git]  lo de esta máquina → repo de datos
+//   node scripts/estado-por-tema.mjs --foto      [--seco] [--sin-git] [--con-journal]  lo de esta máquina → repo de datos
 //   node scripts/estado-por-tema.mjs --restaurar [--seco]              lo del almacén → data/ de esta máquina
 //   node scripts/estado-por-tema.mjs --estado                          qué hay aquí y qué hay allí
 //
@@ -22,6 +22,12 @@
 //              puede no existir aquí); claude-sessions/ (la memoria de claude: sería A+, que el
 //              dueño no pidió); buffer/ y repeticiones/ (texto SIN redactar); entrada/ (lo que la
 //              web deja para que el coordinador lo atienda).
+//   sólo foto  eventos/ (scripts/eventos.mjs, desde el 2026-12-13): VIAJA al almacén pero NO
+//              vuelve. Es lo que hizo el bot de ESTA máquina, y sirve para investigarla después
+//              de destruida; restaurarlo en la siguiente mezclaría dos vidas en un registro.
+//              Y con --con-journal (lo pide el `pre_destroy` del lanzador, nadie más) también
+//              el journal del servicio desde el arranque, redactado y por la rejilla: el
+//              journal muere con la máquina y es lo único que trae las trazas de un fallo.
 //
 // LAS SEIS DECISIONES QUE HAY QUE RESPETAR SI SE TOCA, y las seis tienen test:
 //  1. La foto pasa la REJILLA del archivador línea a línea. mensajes.mjs redacta al escribir,
@@ -57,6 +63,11 @@ const CASA = process.env.COORD_HOME || resolve(dirname(fileURLToPath(import.meta
 /** Las carpetas de data/ que viajan, y las que no. Lo que no esté en ninguna lista es un error. */
 export const VIAJAN = ['mensajes', 'claude-profile'];
 export const NO_VIAJAN = ['sessions', 'ws', 'shell-cwd', 'claude-sessions', 'buffer', 'repeticiones', 'entrada'];
+/** Las que viajan al almacén y NO vuelven (ver la cabecera). */
+export const SOLO_FOTO = ['eventos'];
+/** Cuánto journal se sube como mucho: las últimas N líneas. Un dev vive horas y el bot
+ *  escribe ~2 líneas por mensaje; esto sobra (estimado, no medido) y acota el peor caso. */
+export const JOURNAL_LINEAS = Number(process.env.COORD_JOURNAL_LINEAS ?? 20_000);
 /** La carpeta del repo de datos donde vive todo esto. */
 export const CARPETA = 'coordinador';
 
@@ -106,6 +117,8 @@ fusiona por \`id\`, nunca pisa lo local, y deja una línea frontera por tema.
 
     coordinador/<máquina>/mensajes/<tema>.jsonl      el historial que enseña la web de lectura (REDACTADO y pasado por la rejilla)
     coordinador/<máquina>/claude-profile/<x>.json    el #modelo por tema
+    coordinador/<máquina>/eventos/<día>.jsonl        lo que HIZO el bot: comandos, turnos, envíos (NO se restaura)
+    coordinador/<máquina>/journal.log                el journal del servicio, sólo al destruir (NO se restaura)
     coordinador/<máquina>/meta.json                  quién y cuándo escribió la foto
 
 \`<máquina>\` es el id del droplet (\`do-<id>\`), nunca el hostname: \`dev\` se repite en cada vida,
@@ -133,6 +146,76 @@ export function limpiarLog(crudo, secretos) {
   return { texto: salida.length ? salida.join('\n') + '\n' : '', retenidas, rotas };
 }
 
+/**
+ * Lo mismo para el registro de EVENTOS, que no tiene `id` ni un solo campo de texto: se
+ * redacta cada cadena de la línea y la línea ENTERA pasa por la rejilla.
+ */
+export function limpiarEventos(crudo, secretos) {
+  const salida = [];
+  let retenidas = 0, rotas = 0;
+  for (const l of crudo.split('\n')) {
+    if (!l.trim()) continue;
+    let o;
+    try { o = JSON.parse(l); } catch { rotas++; continue; }
+    if (!o || typeof o !== 'object' || !o.tipo) { rotas++; continue; }
+    for (const [k, v] of Object.entries(o)) {
+      if (typeof v === 'string') o[k] = redactar(v, secretos).texto;
+    }
+    const restos = loQueSigueSiendoSecreto(JSON.stringify(o));
+    if (restos.length) {
+      retenidas++;
+      o = { ts: o.ts, tipo: o.tipo, retenida: `contenía algo con forma de secreto (${restos.join(', ')})` };
+    }
+    salida.push(JSON.stringify(o));
+  }
+  return { texto: salida.length ? salida.join('\n') + '\n' : '', retenidas, rotas };
+}
+
+/** Texto plano (el journal): redactar y rejilla LÍNEA A LÍNEA. */
+export function limpiarTexto(crudo, secretos) {
+  let retenidas = 0;
+  const salida = crudo.split('\n').map((l) => {
+    const t = redactar(l, secretos).texto;
+    const restos = loQueSigueSiendoSecreto(t);
+    if (!restos.length) return t;
+    retenidas++;
+    return `«LÍNEA RETENIDA: contenía algo con forma de secreto (${restos.join(', ')})»`;
+  });
+  return { texto: salida.join('\n'), retenidas };
+}
+
+/**
+ * El journal del servicio que corre ESTE coordinador, desde el arranque. Devuelve el texto
+ * o `{motivo}` si no se pudo. La unidad se busca por su WorkingDirectory (R16: un dato de la
+ * máquina, no el nombre `telegram-coordinator`, que en el mini es `telegram-launcher`).
+ */
+export function journalDelServicio(casa = CASA, lineas = JOURNAL_LINEAS) {
+  const lista = spawnSync('systemctl', ['list-units', '--type=service', '--all', '--no-legend', '--plain'],
+    { encoding: 'utf8', timeout: 15_000 });
+  if (lista.status !== 0) return { motivo: 'no hay systemctl (¿no es Linux con systemd?)' };
+  const unidades = lista.stdout.split('\n').map((l) => l.trim().split(/\s+/)[0]).filter((u) => u?.endsWith('.service'));
+  if (!unidades.length) return { motivo: 'systemctl no lista ninguna unidad' };
+  const show = spawnSync('systemctl', ['show', '-p', 'Id', '-p', 'WorkingDirectory', ...unidades],
+    { encoding: 'utf8', timeout: 15_000, maxBuffer: 16 * 1024 * 1024 });
+  const mias = [];
+  for (const bloque of (show.stdout ?? '').split(/\n\s*\n/)) {
+    const id = /^Id=(.+)$/m.exec(bloque)?.[1];
+    const wd = /^WorkingDirectory=(.+)$/m.exec(bloque)?.[1];
+    if (id && wd && resolve(wd) === resolve(casa)) mias.push(id);
+  }
+  if (!mias.length) return { motivo: `ninguna unidad de systemd trabaja en ${casa}` };
+  const args = ['--no-pager', '-o', 'short-iso', '-b', '-n', String(lineas), ...mias.flatMap((u) => ['-u', u])];
+  let r = spawnSync('journalctl', args, { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+  // Sin permiso para leer el journal del sistema, journalctl no falla: dice que no hay
+  // entradas. Se reintenta con sudo sin contraseña, que es lo que tiene el usuario de la flota.
+  if (r.status !== 0 || /No entries|No journal files|insufficient permissions/i.test(r.stdout + r.stderr)) {
+    const s = spawnSync('sudo', ['-n', 'journalctl', ...args], { encoding: 'utf8', timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+    if (s.status === 0 && s.stdout.trim()) r = s;
+  }
+  if (r.status !== 0) return { motivo: `journalctl falló: ${(r.stderr ?? '').trim().split('\n').pop() || r.status}` };
+  return { texto: r.stdout, unidades: mias };
+}
+
 function escribirSiCambia(ruta, texto, seco) {
   if (existsSync(ruta) && readFileSync(ruta, 'utf8') === texto) return false;
   if (!seco) {
@@ -146,7 +229,7 @@ function escribirSiCambia(ruta, texto, seco) {
  * Copia el estado por tema de ESTA máquina a `<datos>/coordinador/<máquina>/`.
  * No commitea ni empuja: eso es `empujar()`. Nunca lanza por un fichero: lo cuenta.
  */
-export function foto({ datos, seco = false, log = console.error } = {}) {
+export function foto({ datos, seco = false, log = console.error, journal = false } = {}) {
   const res = { cambiados: 0, ficheros: [], retenidas: 0, rotas: 0, maquina: null, motivo: null };
   if (!datos) { res.motivo = 'no encuentro el repo de datos (COORD_DATOS, o ../foveal-vision-data)'; return res; }
   const id = maquinaId();
@@ -182,10 +265,35 @@ export function foto({ datos, seco = false, log = console.error } = {}) {
       }
     }
   }
+  const dirE = join(dataDir, 'eventos');
+  if (existsSync(dirE)) {
+    for (const f of readdirSync(dirE).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n)).sort()) {
+      const { texto, retenidas, rotas } = limpiarEventos(readFileSync(join(dirE, f), 'utf8'), secretos);
+      res.retenidas += retenidas; res.rotas += rotas;
+      if (!texto) continue;
+      if (escribirSiCambia(join(destino, 'eventos', f), texto, seco)) {
+        res.cambiados++; res.ficheros.push(`${CARPETA}/${id}/eventos/${f}`);
+      }
+    }
+  }
+  if (journal) {
+    const j = journalDelServicio();
+    if (j.motivo) {
+      log(`  ⚠ journal: ${j.motivo}`);
+      res.journal = j.motivo;
+    } else {
+      const { texto, retenidas } = limpiarTexto(j.texto, secretos);
+      res.retenidas += retenidas;
+      res.journal = `${j.unidades.join(', ')}: ${texto.split('\n').length} línea(s)`;
+      if (escribirSiCambia(join(destino, 'journal.log'), texto, seco)) {
+        res.cambiados++; res.ficheros.push(`${CARPETA}/${id}/journal.log`);
+      }
+    }
+  }
   if (res.cambiados) {
     // Sólo cuando cambió algo más: si no, el reloj de meta.json haría «cambiar» cada foto.
     const meta = { maquina: id, hostname: hostname(), escrita: new Date().toISOString(),
-      viajan: VIAJAN, no_viajan: NO_VIAJAN };
+      viajan: VIAJAN, no_viajan: NO_VIAJAN, solo_foto: SOLO_FOTO };
     escribirSiCambia(join(destino, 'meta.json'), JSON.stringify(meta, null, 2) + '\n', seco);
     escribirSiCambia(join(datos, CARPETA, 'README.md'), README, seco);
   }
@@ -392,13 +500,14 @@ export function restaurar({ datos, seco = false, ahora = Date.now() } = {}) {
 // --------------------------------------------------------------------- CLI
 
 function usoYSalir() {
-  console.log('Uso: node scripts/estado-por-tema.mjs --foto [--seco] [--sin-git] | --restaurar [--seco] | --estado');
+  console.log('Uso: node scripts/estado-por-tema.mjs --foto [--seco] [--sin-git] [--con-journal] | --restaurar [--seco] | --estado');
   process.exit(2);
 }
 
-function cliFoto(datos, seco, sinGit) {
-  const r = foto({ datos, seco, log: console.log });
+function cliFoto(datos, seco, sinGit, journal) {
+  const r = foto({ datos, seco, log: console.log, journal });
   if (r.motivo) { console.log(`❌ ${r.motivo}`); return 2; }
+  if (journal && r.journal) console.log(`📜 journal: ${r.journal}`);
   const aviso = (r.retenidas ? ` · ${r.retenidas} línea(s) retenida(s) por forma de secreto` : '')
     + (r.rotas ? ` · ${r.rotas} línea(s) ilegible(s) no viajan` : '');
   if (!r.cambiados) { console.log(`📸 Foto de ${r.maquina}: nada ha cambiado desde la última${aviso}.`); return 0; }
@@ -464,7 +573,7 @@ if (esPrincipal) {
   const datos = repoDeDatos();
   let codigo = 2;
   try {
-    if (modos[0] === '--foto') codigo = cliFoto(datos, seco, sinGit);
+    if (modos[0] === '--foto') codigo = cliFoto(datos, seco, sinGit, args.has('--con-journal'));
     else if (modos[0] === '--restaurar') codigo = cliRestaurar(datos, seco);
     else codigo = cliEstado(datos);
   } catch (e) {

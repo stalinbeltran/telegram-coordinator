@@ -12,11 +12,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, appendFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CARPETA, NO_VIAJAN, VIAJAN, escribirConCuidado } from '../scripts/estado-por-tema.mjs';
+import { CARPETA, NO_VIAJAN, SOLO_FOTO, VIAJAN, escribirConCuidado, limpiarEventos, limpiarTexto } from '../scripts/estado-por-tema.mjs';
 
 const RAIZ = dirname(dirname(fileURLToPath(import.meta.url)));
 const GUION = join(RAIZ, 'scripts', 'estado-por-tema.mjs');
@@ -337,7 +337,63 @@ test('toda carpeta de data/ en .gitignore está clasificada: viaja o no viaja', 
   const gi = readFileSync(join(RAIZ, '.gitignore'), 'utf8');
   const carpetas = [...gi.matchAll(/^data\/([\w-]+)\/\s*$/gm)].map((m) => m[1]);
   assert.ok(carpetas.length >= 5, 'la prueba lee algo');
-  const sinClasificar = carpetas.filter((c) => !VIAJAN.includes(c) && !NO_VIAJAN.includes(c));
+  const listas = [VIAJAN, NO_VIAJAN, SOLO_FOTO];
+  const sinClasificar = carpetas.filter((c) => !listas.some((l) => l.includes(c)));
   assert.deepEqual(sinClasificar, [], `carpetas de data/ sin decidir si viajan: ${sinClasificar.join(', ')}`);
-  assert.deepEqual(VIAJAN.filter((c) => NO_VIAJAN.includes(c)), [], 'una carpeta no puede estar en las dos listas');
+  for (const c of carpetas) {
+    assert.equal(listas.filter((l) => l.includes(c)).length, 1, `${c}: una carpeta va en UNA sola lista`);
+  }
+});
+
+// ------------------------------------------- los EVENTOS y el journal (2026-12-13)
+//
+// Lo que se pidió: que después de destruir el dev quede lo que HIZO el bot —comandos
+// incluidos— para investigar una noche sin respuesta. La consecuencia cara es la de
+// siempre (un secreto en el repo de datos no se deshace), y la otra, más callada:
+// restaurar los eventos en el dev siguiente mezclaría dos vidas en un registro.
+
+test('la foto lleva los EVENTOS (con el /use c) redactados, y restaurar NO los trae de vuelta', () => {
+  const secreto = 'ghp_OTROSECRETOMUYLARGOQUENODEBEVIAJAR9876';
+  const m = maquina({ secretos: `GITHUB_TOKEN=${secreto}\n`,
+    almacen: { 'do-1': { '-100_7': [linea(hace(1), 'de antes')] } } });
+  const dirE = join(m.data, 'eventos');
+  mkdirSync(dirE, { recursive: true });
+  const ts = new Date(hace(0, 1)).toISOString();
+  writeFileSync(join(dirE, `${ts.slice(0, 10)}.jsonl`), [
+    JSON.stringify({ ts, tipo: 'entra', sesion: '-100_main', origen: 'telegram', comando: true, texto: '/use c' }),
+    JSON.stringify({ ts, tipo: 'entra', sesion: '-100_main', origen: 'telegram', comando: false, texto: `mira ${secreto}` }),
+    JSON.stringify({ ts, tipo: 'turno', fase: 'empieza', sesion: '-100_main', ejecutor: 'c' }),
+    'no es json',
+  ].join('\n') + '\n');
+
+  const r = correr(m, ['--foto', '--sin-git']);
+  assert.equal(r.codigo, 0, r.salida);
+  const txt = leer(join(m.datos, CARPETA, 'maq-test', 'eventos', `${ts.slice(0, 10)}.jsonl`));
+  assert.ok(txt, 'los eventos viajaron');
+  assert.match(txt, /"texto":"\/use c"/, 'el comando /use c está en la foto');
+  assert.match(txt, /"fase":"empieza"/, 'y el turno que empezó');
+  assert.doesNotMatch(txt, /ghp_OTROSECRETO/, 'EL SECRETO LLEGÓ AL REPO DE DATOS');
+  assert.equal(lineasDe(txt).length, 3, 'la línea rota no viaja');
+  assert.match(r.salida, /1 línea\(s\) ilegible/, 'y se dice');
+
+  // Otra máquina con eventos en el almacén: restaurar trae mensajes, NUNCA eventos.
+  git(m.datos, 'add', '-A'); git(m.datos, 'commit', '-q', '-m', 'foto'); git(m.datos, 'push', '-q');
+  rmSync(dirE, { recursive: true, force: true });
+  const r2 = correr(m, ['--restaurar'], { COORD_MAQUINA_ID: 'maq-nueva' });
+  assert.equal(r2.codigo, 0, r2.salida);
+  assert.ok(!existsSync(dirE), 'restaurar NO trae eventos de otra máquina');
+  assert.ok(existsSync(m.log('-100_7')), 'y los mensajes sí');
+});
+
+test('el journal se redacta LÍNEA A LÍNEA, y en los eventos también los campos que no son `texto`', () => {
+  const tg = `123456789:${'B'.repeat(35)}`;
+  const j = limpiarTexto(`linea normal\nBOT_TOKEN=${tg}\notra`, []);
+  assert.doesNotMatch(j.texto, /123456789:BBBB/, 'un token de Telegram quedó en el journal');
+  assert.match(j.texto, /REDACTADO:TOKEN-TELEGRAM/, 'redactado por patrón');
+  assert.match(j.texto, /^linea normal\n/, 'lo demás se conserva');
+
+  // En un campo que no es `texto` (p. ej. `motivo`) también se redacta, y si queda forma de
+  // secreto, la línea se queda en su esqueleto: nunca viaja a medias.
+  const e = limpiarEventos(JSON.stringify({ ts: 'x', tipo: 'turno', motivo: `fallo con ${tg}` }) + '\n', []);
+  assert.doesNotMatch(e.texto, /123456789:BBBB/);
 });
