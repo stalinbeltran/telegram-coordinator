@@ -186,3 +186,34 @@ test('un `alAbrir` que falla avisa pero NO impide abrir la sesión', async () =>
   await enviar('sigue funcionando');
   assert.equal(respuesta(), 'sigue funcionando');
 });
+
+// ------------------------------------------------ el registro de EVENTOS (2026-12-13)
+//
+// Lo que se pidió: que quede TODO lo que pasó, «incluyendo el "/use c"». El 2026-12-09 se
+// concluyó que el dueño no había abierto la sesión porque el log de mensajes no guarda
+// comandos — y era falso. Esto fija que el /use, su respuesta y lo que sigue quedan en
+// data/eventos/, y que de un desconocido se anota que escribió y nunca qué.
+
+test('el /use, la respuesta del bot y el mensaje siguiente quedan en el registro de eventos', async () => {
+  const { ultimos } = await import('../scripts/eventos.mjs');
+  await enviar('/use eco', { comando: true });
+  await enviar('hola registro');
+  const e = ultimos(50);
+  const sid = `${CHAT}_${TEMA}`;
+  assert.ok(e.some((x) => x.tipo === 'entra' && x.texto === '/use eco' && x.comando === true && x.sesion === sid),
+    'el /use eco NO quedó anotado: es justo lo que faltó el 2026-12-09');
+  assert.ok(e.some((x) => x.tipo === 'sesion' && x.accion === 'abre' && x.ejecutor === 'eco'));
+  assert.ok(e.some((x) => x.tipo === 'sale' && /Sesión abierta con "eco"/.test(x.texto)), 'la respuesta del bot');
+  assert.ok(e.some((x) => x.tipo === 'entra' && x.texto === 'hola registro' && x.comando === false));
+  assert.ok(e.some((x) => x.tipo === 'turno' && x.fase === 'acaba' && x.ejecutor === 'eco' && x.sesion === sid));
+});
+
+test('de alguien FUERA de la allowlist se anota que escribió, nunca lo que escribió', async () => {
+  const { ultimos } = await import('../scripts/eventos.mjs');
+  const u = update('mi contraseña es hunter2');
+  u.message.from.id = 999;
+  await bot.handleUpdate(u);
+  const e = ultimos(50);
+  assert.ok(e.some((x) => x.tipo === 'bloqueado' && x.user === 999));
+  assert.ok(!e.some((x) => JSON.stringify(x).includes('hunter2')), 'EL TEXTO DE UN DESCONOCIDO LLEGÓ AL DISCO');
+});

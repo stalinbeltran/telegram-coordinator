@@ -39,6 +39,9 @@ import { runCommand } from './runner.js';
 import { COORD_HOME } from './config.js';
 // @ts-expect-error: modulo JS sin tipos (ver orchestrator.ts)
 import { registrar } from '../scripts/errores.mjs';
+// @ts-expect-error: modulo JS sin tipos (ver orchestrator.ts)
+import { anotar, purgar as purgarEventos } from '../scripts/eventos.mjs';
+import { spawnSync } from 'node:child_process';
 
 const TELEGRAM_LIMIT = 4000; // margen bajo el límite real de 4096
 /** Clonar los cinco repos tardó 6 s medido el 2026-08-28; el margen es por si
@@ -68,6 +71,9 @@ export async function enviarA(
 ): Promise<Message.TextMessage[]> {
   const body = text.length ? text : '(vacío)';
   console.log(`[OUT] chat=${chatId} thread=${threadId ?? '-'} text=${JSON.stringify(body.slice(0, 200))}`);
+  // TODO lo que sale pasa por aquí (también la web y los avisos), así que es el único
+  // sitio donde anotarlo: el journal lo corta a 200 caracteres y muere con la máquina.
+  anotar({ tipo: 'sale', sesion: sessionId(chatId, threadId), chars: body.length, texto: body });
   const enviados: Message.TextMessage[] = [];
   for (let i = 0; i < body.length; i += TELEGRAM_LIMIT) {
     enviados.push(await api.sendMessage(chatId, body.slice(i, i + TELEGRAM_LIMIT),
@@ -207,6 +213,15 @@ export async function crearBot(botInfo?: UserFromGetMe): Promise<Bot> {
       `[IN] user=${ctx.from?.id} chat=${ctx.chat?.id} thread=${m?.message_thread_id ?? '-'} ` +
         `text=${JSON.stringify(m?.text ?? m?.caption ?? '(sin texto)')}`,
     );
+    // Con los COMANDOS incluidos (`/use c`): es lo que el log de mensajes no ve, y lo que
+    // faltó para reconstruir el 2026-12-09. Sólo de quien está en la allowlist: de un
+    // desconocido se anota que escribió, nunca lo que escribió.
+    const uid = ctx.from?.id;
+    if (ctx.chat && uid && ALLOWED_USER_IDS.includes(uid)) {
+      const texto = m?.text ?? m?.caption ?? '(sin texto)';
+      anotar({ tipo: 'entra', sesion: sidOf(ctx), origen: 'telegram', user: uid,
+        comando: texto.startsWith('/'), texto });
+    }
     await next();
   });
 
@@ -220,6 +235,7 @@ export async function crearBot(botInfo?: UserFromGetMe): Promise<Bot> {
     const uid = ctx.from?.id;
     if (uid && ALLOWED_USER_IDS.includes(uid)) return next();
     console.log(`[BLOCKED] user=${uid} no está en ALLOWED_USER_IDS=[${ALLOWED_USER_IDS.join(',')}]`);
+    anotar({ tipo: 'bloqueado', user: uid ?? null, chat: ctx.chat?.id ?? null });
     // Silencio para no filtrar la existencia del bot a terceros.
   });
 
@@ -321,6 +337,7 @@ export async function crearBot(botInfo?: UserFromGetMe): Promise<Bot> {
       return;
     }
     await setSession(sidOf(ctx), name);
+    anotar({ tipo: 'sesion', accion: 'abre', sesion: sidOf(ctx), ejecutor: name });
     // Los ejemplos se muestran AQUÍ porque es cuando hacen falta: acabas de
     // abrir la sesión y lo siguiente que escribes es la entrada del ejecutor.
     // Avisa pero NO bloquea: la comprobación mira el PATH de este proceso, y un
@@ -404,6 +421,7 @@ export async function crearBot(botInfo?: UserFromGetMe): Promise<Bot> {
 
   bot.command('end', async (ctx) => {
     const existed = await endSession(sidOf(ctx));
+    if (existed) anotar({ tipo: 'sesion', accion: 'cierra', sesion: sidOf(ctx) });
     await send(ctx, existed ? '🔚 Sesión cerrada.' : 'No había sesión activa en este tema.');
   });
 
@@ -523,6 +541,16 @@ export async function arrancar(): Promise<void> {
   // está atendiendo. Va aquí y no en `crearBot()` porque `crearBot` se importa
   // en los tests sin arrancar nada, y un test no tiene por qué escribir latidos.
   arrancarLatido();
+  // Qué código corre, anotado al nacer: «¿esto ya tenía el arreglo?» es la primera
+  // pregunta de cualquier investigación, y el `tailscale logout` que nunca corrió
+  // (2026-09-11) fue justo un destructor con el repo viejo.
+  const commit = (() => {
+    try {
+      const r = spawnSync('git', ['-C', COORD_HOME, 'rev-parse', '--short', 'HEAD'], { encoding: 'utf8', timeout: 5_000 });
+      return r.status === 0 ? r.stdout.trim() : null;
+    } catch { return null; }
+  })();
+  anotar({ tipo: 'arranque', pid: process.pid, commit });
 
   // La purga del log: al arrancar y una vez al día. No es sólo higiene de disco
   // —el log tiene todo lo que Claude dijo, incluidas salidas de shell— así que
@@ -536,6 +564,8 @@ export async function arrancar(): Promise<void> {
       console.log(`🧹 Purga del log: ${r.quitadas} mensaje(s) fuera de ${r.tocadas} tema(s) ` +
         `(se conservan ${DIAS} días o ${TOPE_MENSAJES} mensajes, lo que llegue primero).`);
     }
+    const e = purgarEventos();
+    if (e) console.log(`🧹 Purga de eventos: ${e} día(s) viejo(s) fuera.`);
   };
   purgar();
   setInterval(purgar, 86_400_000).unref();

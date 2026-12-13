@@ -1,5 +1,5 @@
 import { getExecutor, getEncargado } from './registry.js';
-import { runCommand } from './runner.js';
+import { runCommand, type RunResult } from './runner.js';
 import { parseCommands } from './protocol.js';
 import { COMMAND_TIMEOUT_MS, COORD_HOME, DATA_DIR } from './config.js';
 import { getWorkspace, cwdEnWorkspace } from './workspaces.js';
@@ -11,6 +11,8 @@ import { registrar } from '../scripts/errores.mjs';
 // @ts-expect-error: mismo caso, y por el mismo motivo: lo importan tambien los
 // procesos DESACOPLADOS, que corren con `node` a secas y no pueden leer un .ts
 import { publicar } from '../scripts/mensajes.mjs';
+// @ts-expect-error: mismo caso (scripts/eventos.mjs lo leen también los scripts sueltos)
+import { anotar } from '../scripts/eventos.mjs';
 
 /** Registra el error en la terminal, en el LOG y lo devuelve para Telegram.
  *
@@ -162,8 +164,14 @@ async function correrTurno(
   // esto la web parece colgada mientras claude piensa, que con `c` (timeoutMs: 0)
   // pueden ser minutos. Si el bot muere aquí en medio no queda nada que limpiar:
   // el turno vive dentro del latido y caduca con él.
+  //
+  // Y se ANOTA en el registro de eventos según ocurre (R12): un turno que empieza y no
+  // acaba nunca deja justo esa huella, que es lo que faltó para entender el 2026-12-09.
+  // El latido dice lo que pasa AHORA y se pierde con la máquina; esto, lo que pasó.
   empiezaTurno(sessionId, executor.name);
-  let result;
+  anotar({ tipo: 'turno', fase: 'empieza', sesion: sessionId, ejecutor: executor.name, origen });
+  const t0 = Date.now();
+  let result: RunResult | undefined;
   try {
     result = await runCommand(
       executor.command,
@@ -174,6 +182,10 @@ async function correrTurno(
     );
   } finally {
     acabaTurno(sessionId);
+    anotar({ tipo: 'turno', fase: 'acaba', sesion: sessionId, ejecutor: executor.name,
+      ms: Date.now() - t0, ok: result?.ok ?? false,
+      ...(result && !result.ok ? { motivo: result.output } : {}),
+      ...(result ? {} : { motivo: 'el ejecutor lanzó una excepción (ver el journal)' }) });
   }
   if (!result.ok) {
     const m = fail(`❌ Error del ejecutor "${executor.name}":\n${result.output}`);

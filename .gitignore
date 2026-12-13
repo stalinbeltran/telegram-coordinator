@@ -14,3 +14,5 @@ data/mensajes/
 data/coordinador.json
 # Lo que la web deja para que el coordinador lo atienda. Efímero.
 data/entrada/
+# El registro de eventos del bot (scripts/eventos.mjs): lo que HIZO, comandos incluidos.
+data/eventos/

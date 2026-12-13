@@ -36,6 +36,8 @@ import { getSession } from './sessions.js';
 import { processIncoming } from './orchestrator.js';
 // @ts-expect-error: modulo JS sin tipos (ver orchestrator.ts)
 import { publicar } from '../scripts/mensajes.mjs';
+// @ts-expect-error: modulo JS sin tipos, por lo mismo que mensajes.mjs
+import { anotar } from '../scripts/eventos.mjs';
 
 /** Pasado esto, un mensaje que nunca se llegó a atender ya no se ejecuta. */
 export const VENCE_MS = Number(process.env.COORD_ENTRADA_TTL_MS ?? 900_000);   // 15 min
@@ -130,6 +132,9 @@ async function atenderUno(
   m: Pendiente,
   enviar: (c: number, h: number | undefined, t: string) => Promise<unknown>,
 ): Promise<void> {
+  // Lo que entra desde la web también se anota, con o sin sesión: el registro es de lo que
+  // LLEGÓ, no de lo que se atendió (ver scripts/eventos.mjs).
+  anotar({ tipo: 'entra', sesion: m.sesion, origen: 'web', comando: false, texto: m.texto });
   const exec = getSession(m.sesion);
   if (!exec) {
     await avisarSesion(m.sesion, enviar,
