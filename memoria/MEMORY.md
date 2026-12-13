@@ -5,3 +5,4 @@
 - [Entrada: delgado, no tinta](entrada-delgado-no-tinta.md) — en experimentos-cnn TODO va por defecto sobre el delgado de delg-cnn; el vértice aún sobre tinta (pendiente)
 - [Una rejilla por dirección](rejilla-por-direccion.md) — features con dirección: 4 rejillas N E S O (sectores de 90°, sin NE), celdas sin letras de brújula
 - [Clave de firma del nivelador perdida](nivelador-clave-firma.md) — release nueva de la app Android = desinstalar; preguntar y respaldar la clave en el almacén
+- [Clave de firma del nivelador](nivelador-clave-firma.md) — la de la app Android está en el almacén (claves/nivelador/); nunca generar otra
