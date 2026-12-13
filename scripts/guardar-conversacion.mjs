@@ -122,22 +122,92 @@ function transcripts() {
  * era inencontrable desde el único sitio que lo lista. Medido el 2026-09-02:
  * 7 ficheros archivados, 4 filas.
  */
-function archivadas(datos) {
+function archivadas(datos, git = new Map()) {
   const raiz = join(datos, 'conversaciones');
   const out = [];
-  for (const anio of readdirSync(raiz)) {
+  const vistos = new Set();
+  const NOMBRE = /^(\d{4}-\d{2}-\d{2})-([0-9a-f]{8})(?:-\d+)?\.jsonl\.gz$/;
+  for (const anio of existsSync(raiz) ? readdirSync(raiz) : []) {
     const da = join(raiz, anio);
     if (!/^\d{4}$/.test(anio) || !statSync(da).isDirectory()) continue;
     for (const mes of readdirSync(da)) {
       const dm = join(da, mes);
       if (!statSync(dm).isDirectory()) continue;
       for (const f of readdirSync(dm)) {
-        const m = /^(\d{4}-\d{2}-\d{2})-([0-9a-f]{8})(?:-\d+)?\.jsonl\.gz$/.exec(f);
+        const m = NOMBRE.exec(f);
         if (!m) continue;
-        out.push({ ruta: join(dm, f), rel: join(anio, mes, f),
+        const rel = `${anio}/${mes}/${f}`;
+        vistos.add(rel);
+        out.push({ ruta: join(dm, f), rel, enDisco: true,
                    fecha: m[1], sesion: m[2], bytes: statSync(join(dm, f)).size });
       }
     }
+  }
+  // Y lo que git tiene y el disco no: la COPIA LIGERA del dev (ver `enGit`). Sin esto el
+  // índice se reescribiría con una sola fila y las demás conversaciones quedarían
+  // archivadas e inencontrables, que es justo lo que esta función existe para evitar.
+  for (const [rel, bytes] of git) {
+    const f = rel.split('/').pop();
+    const m = NOMBRE.exec(f);
+    if (!m || vistos.has(rel)) continue;
+    out.push({ ruta: join(raiz, ...rel.split('/')), rel, enDisco: false,
+               fecha: m[1], sesion: m[2], bytes });
+  }
+  return out;
+}
+
+/**
+ * Lo que git sabe de `conversaciones/` (ruta relativa → bytes), esté o no en el disco.
+ *
+ * ⚠ Desde el 2026-12-13 el dev clona el repo de datos en COPIA LIGERA (`do_droplet.py
+ * almacen conectar --ligero`): sin historia, sin descargar los ficheros y con
+ * sparse-checkout, así que de `conversaciones/` sólo están el índice y la última. Lo
+ * demás SIGUE en el repo, pero mirando el disco no existe. Preguntar sólo al disco
+ * haría dos cosas mal y en silencio: pisar una conversación archivada que coincida
+ * en nombre (`sitioLibre`) y borrar del índice las que no están. Fuera de git (tests,
+ * `--sin-git` en una carpeta suelta) devuelve un mapa vacío y todo es como antes.
+ */
+function enGit(datos) {
+  const r = sh('git', ['-C', datos, 'ls-tree', '-r', '-l', '-z', 'HEAD', '--', 'conversaciones'], datos);
+  const out = new Map();
+  if (typeof r !== 'string') return out;
+  for (const e of r.split('\0')) {
+    const m = /^\d+ blob [0-9a-f]+\s+(\d+)\tconversaciones\/(.+)$/.exec(e);
+    if (m) out.set(m[2], Number(m[1]));
+  }
+  return out;
+}
+
+/** El contenido de un archivado: del disco si está; si no, de git (lo trae del almacén). */
+function leerArchivado(datos, ruta, git) {
+  if (existsSync(ruta)) return readFileSync(ruta);
+  const rel = ruta.slice(join(datos, 'conversaciones').length + 1).split(/[\\/]/).join('/');
+  if (!git.has(rel)) return null;
+  try {
+    return execFileSync('git', ['-C', datos, 'show', `HEAD:conversaciones/${rel}`],
+      { timeout: 120000, stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 1 << 30 });
+  } catch (e) {
+    // No poder leerlo NO es «no existe»: tratarlo como libre lo pisaría.
+    throw new Error(`no pude leer ${rel} del repo de datos (${(e.stderr || e.message).toString().trim().split('\n')[0]}): no guardo nada para no pisarlo`);
+  }
+}
+
+/**
+ * Las filas que el índice YA tiene, por ruta. Para las conversaciones que la copia ligera
+ * no trae: su fila se conserva tal cual en vez de descargar el fichero para resumirlo.
+ */
+function filasDelIndice(datos) {
+  const out = new Map();
+  const ruta = join(datos, 'conversaciones', 'README.md');
+  if (!existsSync(ruta)) return out;
+  const indice = readFileSync(ruta, 'utf8').split('<!-- INDICE -->')[1] ?? '';
+  for (const l of indice.split('\n')) {
+    const m = /^\| (\S+) \| \[`([0-9a-f]+)`\]\(([^)]+)\) \| ([^|]*) \| (\d+) \| (\d+) KB \| (.*) \|$/.exec(l);
+    if (!m) continue;
+    const hasta = m[4].trim() === '—' ? null : m[4].trim();
+    out.set(m[3], { fecha: m[1], sesion: m[2], rel: m[3], hasta, mensajes: Number(m[5]),
+                    kb: Number(m[6]), primero: m[7].replace(/\\\|/g, '|'),
+                    proyecto: '(sin transcript)', desde: null });
   }
   return out;
 }
@@ -182,14 +252,16 @@ const primeraLinea = (txt) => txt.slice(0, txt.indexOf('\n') + 1 || txt.length);
  * conversación), no por «es prefijo»: un cambio en las reglas de redacción
  * cambia el texto entero y daría una colisión falsa.
  */
-function sitioLibre(fichero, texto) {
-  if (!existsSync(fichero)) return { fichero, colision: false, ya: null };
-  const ya = gunzipSync(readFileSync(fichero)).toString('utf8');
+function sitioLibre(fichero, texto, leer = (f) => (existsSync(f) ? readFileSync(f) : null)) {
+  const crudo = leer(fichero);
+  if (!crudo) return { fichero, colision: false, ya: null };
+  const ya = gunzipSync(crudo).toString('utf8');
   if (primeraLinea(ya) === primeraLinea(texto)) return { fichero, colision: false, ya };
   for (let i = 2; i < 100; i++) {
     const alt = fichero.replace(/\.jsonl\.gz$/, `-${i}.jsonl.gz`);
-    if (!existsSync(alt)) return { fichero: alt, colision: basename(fichero), ya: null };
-    const otra = gunzipSync(readFileSync(alt)).toString('utf8');
+    const crudoAlt = leer(alt);
+    if (!crudoAlt) return { fichero: alt, colision: basename(fichero), ya: null };
+    const otra = gunzipSync(crudoAlt).toString('utf8');
     if (primeraLinea(otra) === primeraLinea(texto)) return { fichero: alt, colision: false, ya: otra };
   }
   return { fichero, colision: basename(fichero), ya };   // 99 colisiones: algo va muy mal
@@ -212,6 +284,8 @@ function main() {
 
   // Una fila por FICHERO archivado, indexada por su ruta relativa.
   const filas = new Map();
+  const git = enGit(datos);
+  const leer = (f) => leerArchivado(datos, f, git);
   let guardadas = 0, saltadas = 0, rechazadas = 0, recuperadas = 0;
 
   for (const t of transcripts()) {
@@ -240,7 +314,7 @@ function main() {
     const r = resumir(texto);
     // El destino se decide DESPUÉS de resumir: la fecha sale del contenido.
     const d0 = destinoDe(t, datos, r.desde);
-    const { fichero, colision, ya } = sitioLibre(d0.fichero, texto);
+    const { fichero, colision, ya } = sitioLibre(d0.fichero, texto, leer);
     const { dir, fecha, derivada } = d0;
     if (colision) {
       console.error(`  ⚠ ${basename(fichero)}: otra conversación distinta ya ocupaba ` +
@@ -251,7 +325,7 @@ function main() {
         `mtime, así que puede duplicarse mañana.`);
     }
     // relativo AL README, que vive dentro de `conversaciones/`
-    const rel = fichero.slice(join(datos, 'conversaciones').length + 1);
+    const rel = fichero.slice(join(datos, 'conversaciones').length + 1).split(/[\\/]/).join('/');
     filas.set(rel, { fecha, sesion: t.sesion.slice(0, 8), proyecto: t.proyecto,
                      kb: Math.round(gz.length / 1024), ...r, rel });
 
@@ -281,9 +355,13 @@ function main() {
   // regla que ya decide más arriba si un fichero se reescribe.
   // La pasada SÍ corre en seco: `--seco` dice qué haría, y cuántas filas se
   // recuperan es justo lo que hay que poder mirar antes de escribir nada.
-  for (const a of archivadas(datos)) {
+  const delIndice = filasDelIndice(datos);
+  for (const a of archivadas(datos, git)) {
     if (filas.has(a.rel)) continue;
-    const r = resumir(gunzipSync(readFileSync(a.ruta)).toString('utf8'));
+    // Lo que la copia ligera no trajo conserva su fila del índice: descargarlo sólo
+    // para resumirlo otra vez traería el archivo entero, que es lo que se quiso evitar.
+    if (!a.enDisco && delIndice.has(a.rel)) { filas.set(a.rel, delIndice.get(a.rel)); continue; }
+    const r = resumir(gunzipSync(leer(a.ruta)).toString('utf8'));
     filas.set(a.rel, { fecha: a.fecha, sesion: a.sesion, proyecto: '(sin transcript)',
                        kb: Math.round(a.bytes / 1024), ...r, rel: a.rel });
     recuperadas++;

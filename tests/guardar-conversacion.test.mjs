@@ -16,7 +16,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { gunzipSync, gzipSync } from 'node:zlib';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -191,7 +191,8 @@ function archivar(m, fecha, sesion, mensajes) {
   mkdirSync(dir, { recursive: true });
   const texto = mensajes.map((t) => JSON.stringify(MSG(t))).join('\n') + '\n';
   writeFileSync(join(dir, `${fecha}-${sesion}.jsonl.gz`), gzipSync(Buffer.from(texto)));
-  return join('2026', '09-septiembre', `${fecha}-${sesion}.jsonl.gz`);
+  // con `/` en cualquier sistema: es un enlace de markdown, no una ruta del disco
+  return ['2026', '09-septiembre', `${fecha}-${sesion}.jsonl.gz`].join('/');
 }
 
 test('una conversación archivada SIN transcript vivo conserva su fila', () => {
@@ -316,4 +317,87 @@ test('dos conversaciones DISTINTAS con el mismo id y el mismo inicio no se pisan
     gunzipSync(readFileSync(join(m.datos, 'conversaciones', f))).toString('utf8'));
   assert.ok(textos.some((t) => t.includes('la primera de todas')), 'se perdió la primera');
   assert.ok(textos.some((t) => t.includes('otra cosa completamente')), 'se perdió la segunda');
+});
+
+// ------------------------------------- 4. la COPIA LIGERA del dev (2026-12-13)
+//
+// El dev clona el repo de datos sin historia y con sparse-checkout: de
+// `conversaciones/` sólo trae el índice y la última. Lo demás sigue en git pero NO
+// en el disco, y un archivador que sólo mira el disco pisaría o desindexaría en
+// silencio. Aquí se reproduce con un sparse-checkout de verdad.
+
+const GITENV = { GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't',
+                 GIT_COMMITTER_EMAIL: 't@t', GIT_CONFIG_NOSYSTEM: '1' };
+const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8',
+  env: { ...process.env, ...GITENV }, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+/** Una máquina cuyo repo de datos es una copia ligera de un remoto que tiene `viejas`. */
+function maquinaLigera(viejas, lineas) {
+  const m = maquina({ lineas });
+  const srv = join(m.raiz, 'srv.git');
+  g(m.raiz, 'init', '-q', '--bare', '-b', 'main', srv);
+  g(m.datos, 'init', '-q', '-b', 'main');
+  g(m.datos, 'config', 'core.autocrlf', 'false');
+  for (const [fecha, sesion, msgs] of viejas) archivar(m, fecha, sesion, msgs);
+  mkdirSync(join(m.datos, 'coordinador'), { recursive: true });
+  writeFileSync(join(m.datos, 'coordinador', 'README.md'), 'fotos\n');
+  mkdirSync(join(m.datos, '2026'), { recursive: true });
+  writeFileSync(join(m.datos, '2026', 'estudio.bin'), 'dato de un estudio\n');
+  g(m.datos, 'add', '-A'); g(m.datos, 'commit', '-qm', 'init');
+  g(m.datos, 'remote', 'add', 'origin', srv); g(m.datos, 'push', '-q', '-u', 'origin', 'main');
+  // la copia ligera: fuera del disco todo menos el índice y las carpetas del coordinador
+  g(m.datos, 'sparse-checkout', 'set', '--no-cone', '/*', '!/*/', '/coordinador/',
+    '/conversaciones/README.md');
+  return { ...m, srv };
+}
+
+function correrConGit(m) {
+  const r = spawnSync('node', [GUION], { encoding: 'utf8', cwd: m.casa,
+    env: { ...process.env, ...GITENV, HOME: m.raiz, COORD_HOME: m.casa } });
+  return { salida: (r.stdout ?? '') + (r.stderr ?? ''), codigo: r.status };
+}
+
+test('copia ligera: NO pisa una conversación que está en git y no en el disco', () => {
+  const m = maquinaLigera([['2026-09-01', 'aaaaaaaa', ['la de una máquina anterior']]],
+    [MSG_EN('otra conversación, mismo id y mismo día', '2026-09-01T11:00:00.000Z')]);
+  assert.ok(!existsSync(join(m.datos, 'conversaciones', '2026')), 'la copia no es ligera');
+  const { salida } = correr(m);
+  assert.match(salida, /otra conversación distinta/, 'no vio la que está sólo en git');
+  const vieja = g(m.datos, 'show', 'HEAD:conversaciones/2026/09-septiembre/2026-09-01-aaaaaaaa.jsonl.gz');
+  assert.ok(vieja.length, 'la de git sigue');
+  assert.ok(existsSync(join(m.datos, 'conversaciones', '2026', '09-septiembre',
+    '2026-09-01-aaaaaaaa-2.jsonl.gz')), 'la nueva no fue a -2');
+});
+
+test('copia ligera: el índice CONSERVA las filas de lo que no se trajo', () => {
+  const m = maquinaLigera([], [MSG('la sesión de antes')]);
+  // primero una máquina completa archiva y escribe su fila…
+  g(m.datos, 'sparse-checkout', 'disable');
+  correr(m);
+  g(m.datos, 'add', '-A'); g(m.datos, 'commit', '-qm', 'antes');
+  // …y la siguiente nace ligera, con otra conversación
+  g(m.datos, 'sparse-checkout', 'set', '--no-cone', '/*', '!/*/', '/coordinador/',
+    '/conversaciones/README.md');
+  // la máquina nueva no tiene el transcript de antes, sólo el de hoy
+  rmSync(join(m.proy, 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl'));
+  writeFileSync(join(m.proy, 'bbbbbbbb-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl'),
+    JSON.stringify(MSG_EN('la de hoy', '2026-12-13T10:00:00.000Z')) + '\n');
+  correr(m);
+  const filas = indice(m);
+  assert.ok(filas.some((f) => f.sesion === 'aaaaaaaa'), 'se perdió del índice la que no se trajo');
+  assert.ok(filas.some((f) => f.sesion === 'bbbbbbbb'), 'falta la de hoy');
+  const readme = readFileSync(join(m.datos, 'conversaciones', 'README.md'), 'utf8');
+  assert.match(readme.split('\n').find((l) => l.includes('aaaaaaaa')), /la sesión de antes/,
+    'la fila conservada perdió su titular');
+});
+
+test('copia ligera: commitea y empuja lo nuevo SIN borrar lo que no se trajo', () => {
+  const m = maquinaLigera([['2026-09-01', 'cccccccc', ['una vieja']]],
+    [MSG_EN('la de hoy', '2026-12-13T10:00:00.000Z')]);
+  const { salida, codigo } = correrConGit(m);
+  assert.equal(codigo, 0, salida);
+  const enRemoto = g(m.srv, 'ls-tree', '-r', '--name-only', 'main');
+  assert.match(enRemoto, /2026-12-13-aaaaaaaa\.jsonl\.gz/, 'la nueva no llegó al remoto');
+  assert.match(enRemoto, /2026-09-01-cccccccc\.jsonl\.gz/, 'SE BORRÓ una conversación que no se trajo');
+  assert.match(enRemoto, /2026\/estudio\.bin/, 'SE BORRÓ el dato de un estudio que no se trajo');
 });

@@ -311,7 +311,11 @@ export function foto({ datos, seco = false, log = console.error, journal = false
 export function empujar(datos, rutas, mensaje, log = console.error) {
   const existentes = rutas.filter((r) => existsSync(join(datos, r)));
   if (!existentes.length) return { hecho: false, motivo: 'nada que añadir' };
-  let r = git(datos, ['add', '--', ...existentes]);
+  // `--sparse`: en la COPIA LIGERA del dev (sparse-checkout, 2026-12-13) un fichero nuevo
+  // fuera de lo traído —la conversación de hoy, la foto de esta máquina— no entraría sin
+  // él, y git sólo lo diría en un aviso. En un clon completo no cambia nada. Y no borra lo
+  // que la copia no trajo: esas entradas llevan skip-worktree (probado en el mini, git 2.43).
+  let r = git(datos, ['add', '--sparse', '--', ...existentes]);
   if (!r.ok) { log(`  (git add falló: ${r.err})`); return { hecho: false, motivo: r.err }; }
   r = git(datos, ['diff', '--cached', '--name-only']);
   if (!r.ok || !r.out) return { hecho: false, motivo: 'sin cambios' };
