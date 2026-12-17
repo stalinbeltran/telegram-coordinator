@@ -42,6 +42,7 @@ import { registrar } from '../scripts/errores.mjs';
 // @ts-expect-error: modulo JS sin tipos (ver orchestrator.ts)
 import { anotar, purgar as purgarEventos } from '../scripts/eventos.mjs';
 import { spawnSync } from 'node:child_process';
+import { guardarDocumento, textoParaEjecutor } from './archivos.js';
 
 const TELEGRAM_LIMIT = 4000; // margen bajo el límite real de 4096
 /** Clonar los cinco repos tardó 6 s medido el 2026-08-28; el margen es por si
@@ -471,6 +472,32 @@ export async function crearBot(botInfo?: UserFromGetMe): Promise<Bot> {
       '',
       'Mandarlo ya → /pegado ya    ·    Tirarlo → /pegado off',
     ].join('\n'));
+  });
+
+  // Un ARCHIVO: se guarda en data/archivos/<tema>/ y al ejecutor le llega su RUTA,
+  // como un mensaje más (ver src/archivos.ts). Hasta el 2026-12-17 se descartaba sin log.
+  bot.on('message:document', async (ctx) => {
+    const sid = sidOf(ctx);
+    await asegurarWorkspace(ctx);
+    const exec = getSession(sid);
+    const doc = ctx.message.document;
+    if (!exec) {
+      await send(ctx, `Recibí «${doc.file_name ?? 'un archivo'}» pero no hay sesión activa: ` +
+        'usa /use <ejecutor> y vuelve a mandarlo.');
+      return;
+    }
+    let g: { ruta: string; bytes: number };
+    try {
+      g = await guardarDocumento(doc, sid, { token: BOT_TOKEN, getFile: (id) => ctx.api.getFile(id) });
+    } catch (e) {
+      const t = `❌ No pude guardar el archivo «${doc.file_name ?? '?'}»: ${(e as Error).message}`;
+      console.error(t);
+      registrar('archivo_fallo', t, { origen: 'coordinador', donde: sid });
+      await send(ctx, t);
+      return;
+    }
+    console.log(`[ARCHIVO] ${sid}: ${g.ruta} (${g.bytes} bytes)`);
+    await atender(ctx, exec, textoParaEjecutor(g, doc, ctx.message.caption));
   });
 
   // Cualquier texto que no sea comando: va al ejecutor de la sesión.

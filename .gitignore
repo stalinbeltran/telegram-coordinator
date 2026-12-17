@@ -16,3 +16,5 @@ data/coordinador.json
 data/entrada/
 # El registro de eventos del bot (scripts/eventos.mjs): lo que HIZO, comandos incluidos.
 data/eventos/
+# Archivos mandados por Telegram (src/archivos.ts)
+data/archivos/

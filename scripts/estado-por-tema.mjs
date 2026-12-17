@@ -62,7 +62,9 @@ const CASA = process.env.COORD_HOME || resolve(dirname(fileURLToPath(import.meta
 
 /** Las carpetas de data/ que viajan, y las que no. Lo que no esté en ninguna lista es un error. */
 export const VIAJAN = ['mensajes', 'claude-profile'];
-export const NO_VIAJAN = ['sessions', 'ws', 'shell-cwd', 'claude-sessions', 'buffer', 'repeticiones', 'entrada'];
+export const NO_VIAJAN = ['sessions', 'ws', 'shell-cwd', 'claude-sessions', 'buffer', 'repeticiones', 'entrada',
+  // Archivos mandados por Telegram (src/archivos.ts): pueden llevar audio y datos sin redactar.
+  'archivos'];
 /** Las que viajan al almacén y NO vuelven (ver la cabecera). */
 export const SOLO_FOTO = ['eventos'];
 /** Cuánto journal se sube como mucho: las últimas N líneas. Un dev vive horas y el bot

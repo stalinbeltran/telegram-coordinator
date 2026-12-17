@@ -118,6 +118,8 @@ src/
                    de la SALIDA y reensamblado de la ENTRADA. `crearBot()` se
                    importa sin arrancar nada: por eso este camino SÍ se testea
   buffer.ts        une los mensajes que Telegram PARTE por su límite de longitud
+  archivos.ts      los DOCUMENTOS que llegan por Telegram: a data/archivos/<tema>/ y su
+                   ruta al ejecutor
   config.ts        carga .env (process.loadEnvFile, sin dependencias) + validación
   registry.ts      cargar/guardar ejecutores y encargados + sembrado del kit
   sessions.ts      sesiones por tema (en memoria + persistidas)
@@ -349,6 +351,10 @@ reportes/
   ⚠ **Y si tu cliente lo manda como fichero `.txt`** en vez de partirlo, esto no
   sirve de nada: hoy un documento **no tiene handler** y se descarta sin log. Ése
   sería otro arreglo, y la medición de arriba es la que distingue los dos casos.
+  ✅ **Desde el 2026-12-17 un documento SÍ tiene handler** (`src/archivos.ts`): se guarda en
+  `data/archivos/<tema>/` y al ejecutor le llega su ruta (y el pie del mensaje). Hasta 20 MB
+  (límite de `getFile`); el token nunca sale en un error. 5 tests en
+  `tests/archivos-telegram.test.mjs`. Lo usa la sesión de depuración del nivelador.
 
   16 tests: `tests/buffer.test.mjs` (la máquina de estados) y
   `tests/entrada-telegram.test.mjs` (el camino real de un mensaje: enrutado de
