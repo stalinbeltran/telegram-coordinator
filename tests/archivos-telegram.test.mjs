@@ -13,6 +13,9 @@ process.env.BOT_TOKEN = TOKEN;
 process.env.ALLOWED_USER_IDS = '4242';
 process.env.DATA_DIR = join(raiz, 'casa', 'data');
 process.env.COORD_WS_RAIZ = join(raiz, 'ws');
+// Sin esto, `registrar()` escribe los fallos PROVOCADOS de este test en el log de errores
+// REAL (foveal-vision-data/errores/): busca el repo de datos junto a COORD_HOME.
+process.env.COORD_HOME = join(raiz, 'casa');
 mkdirSync(join(raiz, 'casa', 'data', 'executors'), { recursive: true });
 writeFileSync(join(raiz, 'casa', 'data', 'executors', 'eco.json'),
   JSON.stringify({ name: 'eco', command: 'cat', encargados: [] }));
